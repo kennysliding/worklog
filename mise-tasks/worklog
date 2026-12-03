@@ -341,7 +341,7 @@ cmd_harvest() {
     return 0
   fi
 
-  local seen key n=0 new=0
+  local seen key new=0
   seen="$(mktemp -t worklog-seen.XXXXXX)"
   # shellcheck disable=SC2064
   trap "rm -f '$raw' '$seen'" RETURN
@@ -351,7 +351,6 @@ cmd_harvest() {
 
   while IFS=$'\x1f' read -r ts repo sha subj; do
     [ -n "$sha" ] || continue
-    n=$((n + 1))
     key="$(source_key "$repo" "$sha")"
     record_repo_map "$repo"
     if already_published "$repo" "$sha" "$seen"; then
@@ -364,23 +363,22 @@ cmd_harvest() {
     when="$DATE $hhmm:00"
 
     if [ "$dry" -eq 1 ]; then
-      printf 'would commit: %s: commit %s (%s)  [Source: %s]\n' \
-        "$DATE" "$n" "$hhmm" "$key"
+      printf 'would commit: %s: commit (%s)  [Source: %s]\n' \
+        "$DATE" "$hhmm" "$key"
       continue
     fi
 
     ensure_file "$month_file" "Worklog — $(month_name "$DATE")"
     if grep -Fxq -- "## $DATE" "$month_file"; then
-      printf -- '- commit %s (%s)\n' "$n" "$hhmm" >>"$month_file"
+      printf -- '- commit (%s)\n' "$hhmm" >>"$month_file"
     else
-      printf '\n## %s\n\n- commit %s (%s)\n' \
-        "$DATE" "$n" "$hhmm" >>"$month_file"
+      printf '\n## %s\n\n- commit (%s)\n' "$DATE" "$hhmm" >>"$month_file"
     fi
 
     git_wl add "worklog/${DATE:0:7}.md"
     GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" \
-      git_wl commit -q -m "$DATE: commit $n ($hhmm)" -m "Source: $key"
-    note "committed: $DATE: commit $n ($hhmm)"
+      git_wl commit -q -m "$DATE: commit ($hhmm)" -m "Source: $key"
+    note "committed: $DATE: commit ($hhmm)"
     printf '%s\n' "$key" >>"$seen"
   done < <(sort -t$'\x1f' -k1,1n "$raw")
 

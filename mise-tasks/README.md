@@ -72,12 +72,12 @@ an index and a time:
 ```markdown
 ## 2026-12-02
 
-- commit 1 (09:15)
-- commit 2 (10:15)
-- commit 3 (16:45)
+- commit (09:15)
+- commit (10:15)
+- commit (16:45)
 ```
 
-Commit subjects read `2026-12-02: commit 2 (10:15)`, with the provenance in a
+Commit subjects read `2026-12-02: commit (10:15)`, with the provenance in a
 trailer: `Source: 8cf3aa61843e@db5fe9707f85…` — a hashed repo name plus the
 commit SHA. The mapping back to real repo names stays local:
 
