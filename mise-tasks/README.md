@@ -19,6 +19,7 @@ mise run wl add --title "…" "bullet"          # non-interactive
 mise run wl add --date 2026-11-14 "backfilled" # backfill a missed day
 mise run wl harvest --dry-run                 # preview today's harvested commits
 mise run wl harvest                           # one commit per work commit, counts only
+mise run wl repos                             # local hash -> repo name map
 ```
 
 Anyone with the repo cloned can also run `./mise-tasks/worklog` directly — mise
@@ -37,7 +38,8 @@ is not required.
 | `WORKLOG_SIGN` | `0` | `1` signs commits with the account key |
 | `WORKLOG_ROOT` | `$HOME/Code` | Where `harvest` looks for source repos |
 | `WORKLOG_SOURCE_EMAIL` | your git `user.email` | Whose commits `harvest` counts |
-| `WORKLOG_SOURCE_FORMAT` | `repo+sha` | `sha` keeps repo names out of the trailer |
+| `WORKLOG_SOURCE_FORMAT` | `hashed` | `repo+sha` publishes names; `sha` drops repo identity |
+| `WORKLOG_STATE_DIR` | `~/.local/state/worklog` | Holds the unpushed hash→repo map |
 
 `WORKLOG_REPO_DIR` is intentionally a stable path and not derived from the
 script location: when mise runs the task from its clone cache, a derived default
@@ -76,7 +78,8 @@ an index and a time:
 ```
 
 Commit subjects read `2026-12-02: commit 2 (10:15)`, with the provenance in a
-trailer: `Source: <repo>@<sha>`.
+trailer: `Source: 8cf3aa61843e@db5fe9707f85…` — a hashed repo name plus the
+commit SHA. The mapping back to real repo names stays local:
 
 Details that matter:
 
@@ -93,13 +96,26 @@ Details that matter:
 - Fetch your source repos before harvesting; commits that exist only on another
   machine will not be seen.
 
-### The `repo+sha` decision
+```bash
+mise run wl repos
+# hash          repo
+# 8cf3aa61843e  data-functions
+# 4ebecc527d75  infra-templates
+```
 
-`Source: infra-templates@de4feb6…` publishes your internal repository names.
-That reveals platform shape even though it contains no client names, code, or
-commit messages. Set `WORKLOG_SOURCE_FORMAT=sha` to publish the hash alone.
-Either way the hash is a hash — it cannot be resolved without access to the
-private repo.
+### What the repo hash does and does not do
+
+Default `hashed` keeps repo names out of the public trailer while still telling
+you (via the local map, or by re-hashing a candidate) which repo a commit came
+from. Dedupe works across all three formats, so switching does not re-publish.
+
+Be realistic about the guarantee: a repo name comes from a small, guessable
+candidate set, so anyone who suspects the names can hash them and match. Treat
+it as "not advertised", not "secret". `WORKLOG_SOURCE_FORMAT=sha` removes repo
+identity entirely if you want that instead.
+
+The commit SHA itself is safe to publish in any format: a hash cannot be
+resolved without access to the private repository.
 
 ## Entry format
 

@@ -39,8 +39,13 @@ WORKLOG_ROOT="${WORKLOG_ROOT:-$HOME/Code}"
 # Defaults to the identity you commit with at work (this machine's global
 # user.email), so no work address is hardcoded in this public repo.
 WORKLOG_SOURCE_EMAIL="${WORKLOG_SOURCE_EMAIL:-$(git config --get user.email 2>/dev/null || true)}"
-# repo+sha publishes the repo name; "sha" keeps only the hash.
-WORKLOG_SOURCE_FORMAT="${WORKLOG_SOURCE_FORMAT:-repo+sha}"
+# How the Source: trailer identifies a commit:
+#   hashed   - repo name hashed (default): stable pseudonym, name not published
+#   sha      - hash only, no repo identity at all
+#   repo+sha - publishes the repo name verbatim
+WORKLOG_SOURCE_FORMAT="${WORKLOG_SOURCE_FORMAT:-hashed}"
+# Local, never-published map from repo hash to repo name.
+WORKLOG_STATE_DIR="${WORKLOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/worklog}"
 
 WORKLOG_BRANCH="${WORKLOG_BRANCH:-main}"
 WORKLOG_EDITOR="${VISUAL:-${EDITOR:-vi}}"
@@ -66,6 +71,7 @@ worklog — append a dated entry to a public worklog repo and push it.
   worklog push                         push any locally committed entries
   worklog init                         create the public repo and scaffold it
   worklog status                       show repo state and unpushed commits
+  worklog repos                        show the local hash -> repo map
 EOF
 }
 
@@ -256,9 +262,24 @@ published_keys() {
     sed -n 's/^Source: //p' | sort -u
 }
 
+# Stable pseudonym for a repo name. git is already a dependency.
+repo_hash() {
+  printf '%s' "$1" | git hash-object --stdin | cut -c1-12
+}
+
+record_repo_map() {
+  local map="$WORKLOG_STATE_DIR/repo-map.tsv" hash
+  hash="$(repo_hash "$1")"
+  mkdir -p "$WORKLOG_STATE_DIR"
+  [ -f "$map" ] || printf '# hash\trepo\n' >"$map"
+  grep -q "^$hash$(printf '\t')" "$map" 2>/dev/null ||
+    printf '%s\t%s\n' "$hash" "$1" >>"$map"
+}
+
 source_key() {
   case "$WORKLOG_SOURCE_FORMAT" in
     sha) printf '%s' "$2" ;;
+    hashed) printf '%s@%s' "$(repo_hash "$1")" "$2" ;;
     *) printf '%s@%s' "$1" "$2" ;;
   esac
 }
@@ -267,8 +288,11 @@ source_key() {
 # WORKLOG_SOURCE_FORMAT does not re-publish everything.
 already_published() {
   local repo="$1" sha="$2" seen="$3"
-  { printf '%s@%s\n' "$repo" "$sha"; printf '%s\n' "$sha"; } |
-    grep -Fxf "$seen" - >/dev/null 2>&1
+  {
+    printf '%s@%s\n' "$repo" "$sha"
+    printf '%s@%s\n' "$(repo_hash "$repo")" "$sha"
+    printf '%s\n' "$sha"
+  } | grep -Fxf "$seen" - >/dev/null 2>&1
 }
 
 # One worklog commit per source commit: counts only, no descriptions.
@@ -329,6 +353,7 @@ cmd_harvest() {
     [ -n "$sha" ] || continue
     n=$((n + 1))
     key="$(source_key "$repo" "$sha")"
+    record_repo_map "$repo"
     if already_published "$repo" "$sha" "$seen"; then
       note "skip (already published): $key"
       continue
@@ -409,6 +434,12 @@ EOF
   note "initialised github.com/$WORKLOG_OWNER/$WORKLOG_REPO_NAME"
 }
 
+cmd_repos() {
+  local map="$WORKLOG_STATE_DIR/repo-map.tsv"
+  [ -f "$map" ] || die "no repo map yet at $map (run harvest first)"
+  column -t -s $'\t' "$map" 2>/dev/null || cat "$map"
+}
+
 cmd_status() {
   require_repo
   printf 'repo:    %s\n' "$WORKLOG_REPO_DIR"
@@ -427,6 +458,7 @@ case "$cmd" in
   init) cmd_init ;;
   push) push ;;
   status) cmd_status ;;
+  repos) cmd_repos ;;
   -h|--help|help) usage ;;
   *) usage; die "unknown command: $cmd" ;;
 esac
