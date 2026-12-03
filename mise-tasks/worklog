@@ -39,6 +39,12 @@ WORKLOG_ROOT="${WORKLOG_ROOT:-$HOME/Code}"
 # Defaults to the identity you commit with at work (this machine's global
 # user.email), so no work address is hardcoded in this public repo.
 WORKLOG_SOURCE_EMAIL="${WORKLOG_SOURCE_EMAIL:-$(git config --get user.email 2>/dev/null || true)}"
+# Which refs harvest walks:
+#   all     - every local branch, remote-tracking ref and tag (default)
+#   heads   - local branches only, ignores stale origin/* refs
+#   default - only each repo's default branch (matches GitHub's graph)
+WORKLOG_SOURCE_REFS="${WORKLOG_SOURCE_REFS:-all}"
+
 # How the Source: trailer identifies a commit:
 #   hashed   - repo name hashed (default): stable pseudonym, name not published
 #   sha      - hash only, no repo identity at all
@@ -68,6 +74,7 @@ worklog — append a dated entry to a public worklog repo and push it.
   worklog add --date YYYY-MM-DD "…"    backfill a missed day
   worklog add --no-push "…"            commit locally, push later
   worklog harvest [--date YYYY-MM-DD]  one commit per work commit, counts only
+                 [--refs all|heads|default]  which branches to count
   worklog push                         push any locally committed entries
   worklog init                         create the public repo and scaffold it
   worklog status                       show repo state and unpushed commits
@@ -256,6 +263,23 @@ cmd_add() {
   return 0
 }
 
+# Each repo's default branch, falling back to main/master/develop.
+default_branch() {
+  local dir="$1" b=""
+  b="$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null |
+    sed 's|^origin/||')"
+  if [ -z "$b" ]; then
+    local c
+    for c in main master develop; do
+      if git -C "$dir" rev-parse --verify -q "refs/heads/$c" >/dev/null 2>&1; then
+        b="$c"
+        break
+      fi
+    done
+  fi
+  printf '%s' "$b"
+}
+
 # Source keys already published, read back from the Source: trailers.
 published_keys() {
   git -C "$WORKLOG_REPO_DIR" log --all --format='%B' 2>/dev/null |
@@ -302,6 +326,7 @@ cmd_harvest() {
     case "$1" in
       --date) explicit_date="${2:?--date needs a value}"; shift 2 ;;
       --root) WORKLOG_ROOT="${2:?--root needs a value}"; shift 2 ;;
+      --refs) WORKLOG_SOURCE_REFS="${2:?--refs needs a value}"; shift 2 ;;
       --email) WORKLOG_SOURCE_EMAIL="${2:?--email needs a value}"; shift 2 ;;
       --dry-run) dry=1; shift ;;
       --no-push) do_push=0; shift ;;
@@ -323,11 +348,28 @@ cmd_harvest() {
   # shellcheck disable=SC2064
   trap "rm -f '$raw'" RETURN
 
-  local dir repo counts=0
+  local dir repo counts=0 def=""
+  local -a revs
   for dir in "$WORKLOG_ROOT"/*/; do
     [ -d "$dir/.git" ] || continue
     repo="$(basename "$dir")"
-    git -C "$dir" log --all --no-merges       --author="$WORKLOG_SOURCE_EMAIL"       --since="$DATE 00:00:00" --until="$DATE 23:59:59"       --format="%ct%x1f%H%x1f%s" 2>/dev/null |
+    case "$WORKLOG_SOURCE_REFS" in
+      heads) revs=(--branches) ;;
+      default|main)
+        def="$(default_branch "$dir")"
+        if [ -z "$def" ]; then
+          note "skip $repo (no resolvable default branch)"
+          continue
+        fi
+        revs=("refs/heads/$def")
+        ;;
+      all) revs=(--all) ;;
+      *) die "bad --refs value: $WORKLOG_SOURCE_REFS (want all|heads|default)" ;;
+    esac
+    git -C "$dir" log "${revs[@]}" --no-merges \
+      --author="$WORKLOG_SOURCE_EMAIL" \
+      --since="$DATE 00:00:00" --until="$DATE 23:59:59" \
+      --format="%ct%x1f%H%x1f%s" 2>/dev/null |
       while IFS=$'\x1f' read -r ts sha subj; do
         # Copilot checkpoint commits are not work.
         case "$subj" in "Agent host session "*) continue ;; esac

@@ -19,6 +19,7 @@ mise run wl add --title "…" "bullet"          # non-interactive
 mise run wl add --date 2026-11-14 "backfilled" # backfill a missed day
 mise run wl harvest --dry-run                 # preview today's harvested commits
 mise run wl harvest                           # one commit per work commit, counts only
+mise run wl harvest --refs default            # count only commits on default branches
 mise run wl repos                             # local hash -> repo name map
 ```
 
@@ -39,6 +40,7 @@ is not required.
 | `WORKLOG_ROOT` | `$HOME/Code` | Where `harvest` looks for source repos |
 | `WORKLOG_SOURCE_EMAIL` | your git `user.email` | Whose commits `harvest` counts |
 | `WORKLOG_SOURCE_FORMAT` | `hashed` | `repo+sha` publishes names; `sha` drops repo identity |
+| `WORKLOG_SOURCE_REFS` | `all` | `all` / `heads` / `default` — which branches count |
 | `WORKLOG_STATE_DIR` | `~/.local/state/worklog` | Holds the unpushed hash→repo map |
 
 `WORKLOG_REPO_DIR` is intentionally a stable path and not derived from the
@@ -95,6 +97,28 @@ Details that matter:
   nothing.
 - Fetch your source repos before harvesting; commits that exist only on another
   machine will not be seen.
+
+### Which branches count
+
+`--refs` (or `WORKLOG_SOURCE_REFS`) decides what is walked:
+
+| Value | Range | Use when |
+| --- | --- | --- |
+| `all` (default) | `--all`: every local branch, remote-tracking ref, tag | Count everything you wrote, including unmerged branches |
+| `heads` | `--branches`: local branches only | `origin/*` refs are stale and you only trust local work |
+| `default` | each repo's default branch (`origin/HEAD`, else `main`/`master`/`develop`) | You want parity with GitHub's contribution graph |
+
+`default` resolves per repository, so `plb-algoquant` (which has no `main`)
+falls back to its real default rather than silently contributing nothing.
+
+Two things to know about `all`:
+
+- **The same commit is never counted twice.** `git log` deduplicates by SHA, so a
+  commit reachable from four branches appears once.
+- **Rewritten history can double-count.** Cherry-picking creates a new SHA, so the
+  original and the copy both count. The same applies when a squash-merge lands
+  while the source branch still exists. Unmerged branches you deleted are gone
+  from refs and therefore uncounted — unless they still exist on `origin`.
 
 ```bash
 mise run wl repos
