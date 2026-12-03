@@ -20,6 +20,8 @@ mise run wl add --date 2026-11-14 "backfilled" # backfill a missed day
 mise run wl harvest --dry-run                 # preview today's harvested commits
 mise run wl harvest                           # one commit per work commit, counts only
 mise run wl harvest --refs default            # count only commits on default branches
+mise run wl harvest --since 2025-12-03 --dry-run   # backfill preview
+mise run wl harvest --since 2025-12-03 --yes       # backfill
 mise run wl repos                             # local hash -> repo name map
 ```
 
@@ -97,6 +99,26 @@ Details that matter:
   nothing.
 - Fetch your source repos before harvesting; commits that exist only on another
   machine will not be seen.
+
+### Backfill
+
+`--since YYYY-MM-DD` harvests a range instead of a single day, still one worklog
+commit per source commit, each stamped with its own source date and time:
+
+```bash
+mise run wl harvest --since 2025-12-03 --dry-run   # preview
+mise run wl harvest --since 2025-12-03 --yes       # create
+```
+
+Bulk actions are guarded: more than `WORKLOG_BULK_LIMIT` (default 25) pending
+commits aborts before writing anything, so `--yes` is required. Dedupe means a
+later backfill over the same range is a no-op.
+
+**Do not use `git`'s `--since` semantics here.** `harvest` filters on commit
+timestamps in the shell rather than passing `--since` to `git log`, because
+`git log --since` *prunes traversal*: it stops walking as soon as it meets an
+older commit, so a backdated or rebased tip silently hides everything behind it.
+That bug was present in the earlier daily path too.
 
 ### Which branches count
 

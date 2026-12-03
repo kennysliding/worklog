@@ -263,6 +263,11 @@ cmd_add() {
   return 0
 }
 
+# Epoch for "YYYY-MM-DD HH:MM:SS" in local time, portably.
+to_epoch() {
+  date -j -f "%Y-%m-%d %H:%M:%S" "$1" +%s 2>/dev/null || date -d "$1" +%s
+}
+
 # Each repo's default branch, falling back to main/master/develop.
 default_branch() {
   local dir="$1" b=""
@@ -320,35 +325,54 @@ already_published() {
 }
 
 # One worklog commit per source commit: counts only, no descriptions.
+# One worklog commit per source commit: counts only, no descriptions.
 cmd_harvest() {
-  local explicit_date="" dry=0 do_push=1
+  local explicit_date="" since="" dry=0 do_push=1 yes=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --date) explicit_date="${2:?--date needs a value}"; shift 2 ;;
+      --since) since="${2:?--since needs a value}"; shift 2 ;;
       --root) WORKLOG_ROOT="${2:?--root needs a value}"; shift 2 ;;
       --refs) WORKLOG_SOURCE_REFS="${2:?--refs needs a value}"; shift 2 ;;
       --email) WORKLOG_SOURCE_EMAIL="${2:?--email needs a value}"; shift 2 ;;
       --dry-run) dry=1; shift ;;
       --no-push) do_push=0; shift ;;
+      --yes) yes=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown option: $1" ;;
       *) die "harvest takes no positional arguments (got: $1)" ;;
     esac
   done
 
-  DATE="${explicit_date:-$(date +%Y-%m-%d)}"
-  [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "bad date: $DATE (want YYYY-MM-DD)"
+  local from until from_ts until_ts
+  if [ -n "$since" ]; then
+    [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "bad --since: $since"
+    from="$since 00:00:00"
+    until="$(date +%Y-%m-%d) 23:59:59"
+    DATE="$since..today"
+  else
+    DATE="${explicit_date:-$(date +%Y-%m-%d)}"
+    [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "bad date: $DATE (want YYYY-MM-DD)"
+    from="$DATE 00:00:00"
+    until="$DATE 23:59:59"
+  fi
+
+  from_ts="$(to_epoch "$from")" || die "cannot parse --since: $since"
+  until_ts="$(to_epoch "$until")" || die "cannot parse range end: $until"
+
   [ -n "$WORKLOG_SOURCE_EMAIL" ] ||
     die "no source email — set WORKLOG_SOURCE_EMAIL or configure git user.email"
   [ -d "$WORKLOG_ROOT" ] || die "no source root: $WORKLOG_ROOT"
   require_repo
 
-  local raw
-  raw="$(mktemp -t worklog-harvest.XXXXXX)"
+  local work
+  work="$(mktemp -d -t worklog-harvest.XXXXXX)"
   # shellcheck disable=SC2064
-  trap "rm -f '$raw'" RETURN
+  trap "rm -rf '$work'" RETURN
+  local raw="$work/all" pending="$work/pending" seen="$work/seen"
+  : >"$raw"
 
-  local dir repo counts=0 def=""
+  local dir repo def="" counts=0
   local -a revs
   for dir in "$WORKLOG_ROOT"/*/; do
     [ -d "$dir/.git" ] || continue
@@ -368,9 +392,11 @@ cmd_harvest() {
     esac
     git -C "$dir" log "${revs[@]}" --no-merges \
       --author="$WORKLOG_SOURCE_EMAIL" \
-      --since="$DATE 00:00:00" --until="$DATE 23:59:59" \
       --format="%ct%x1f%H%x1f%s" 2>/dev/null |
       while IFS=$'\x1f' read -r ts sha subj; do
+        # Filter on epoch rather than git's --since, which prunes traversal and
+        # silently drops history behind a backdated or rebased tip.
+        [ "$ts" -ge "$from_ts" ] && [ "$ts" -le "$until_ts" ] || continue
         # Copilot checkpoint commits are not work.
         case "$subj" in "Agent host session "*) continue ;; esac
         printf '%s\x1f%s\x1f%s\x1f%s\n' "$ts" "$repo" "$sha" "$subj"
@@ -379,54 +405,65 @@ cmd_harvest() {
 
   counts="$(wc -l <"$raw" | tr -d ' ')"
   if [ "$counts" = "0" ]; then
-    note "no commits by $WORKLOG_SOURCE_EMAIL on $DATE"
+    note "no commits by $WORKLOG_SOURCE_EMAIL in $DATE"
     return 0
   fi
 
-  local seen key new=0
-  seen="$(mktemp -t worklog-seen.XXXXXX)"
-  # shellcheck disable=SC2064
-  trap "rm -f '$raw' '$seen'" RETURN
+  sort -t$'\x1f' -k1,1n "$raw" >"$work/sorted"
   published_keys >"$seen"
 
-  local month_file="$WORKLOG_REPO_DIR/worklog/${DATE:0:7}.md"
-
-  while IFS=$'\x1f' read -r ts repo sha subj; do
+  local ts repo2 sha subj key cdate hhmm when month_file
+  local total=0 new=0
+  : >"$pending"
+  while IFS=$'\x1f' read -r ts repo2 sha subj; do
     [ -n "$sha" ] || continue
-    key="$(source_key "$repo" "$sha")"
-    record_repo_map "$repo"
-    if already_published "$repo" "$sha" "$seen"; then
-      note "skip (already published): $key"
+    total=$((total + 1))
+    if already_published "$repo2" "$sha" "$seen"; then
+      printf '%s\n' "$sha" >>"$work/skipped"
       continue
     fi
+    record_repo_map "$repo2"
+    printf '%s\x1f%s\x1f%s\n' "$ts" "$repo2" "$sha" >>"$pending"
+    printf '%s\n' "$sha" >>"$work/skipped"
     new=$((new + 1))
-    local hhmm when
-    hhmm="$(date -r "$ts" +%H:%M 2>/dev/null || date -d "@$ts" +%H:%M)"
-    when="$DATE $hhmm:00"
-
-    if [ "$dry" -eq 1 ]; then
-      printf 'would commit: %s: commit (%s)  [Source: %s]\n' \
-        "$DATE" "$hhmm" "$key"
-      continue
-    fi
-
-    ensure_file "$month_file" "Worklog — $(month_name "$DATE")"
-    if grep -Fxq -- "## $DATE" "$month_file"; then
-      printf -- '- commit (%s)\n' "$hhmm" >>"$month_file"
-    else
-      printf '\n## %s\n\n- commit (%s)\n' "$DATE" "$hhmm" >>"$month_file"
-    fi
-
-    git_wl add "worklog/${DATE:0:7}.md"
-    GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" \
-      git_wl commit -q -m "$DATE: commit ($hhmm)" -m "Source: $key"
-    note "committed: $DATE: commit ($hhmm)"
-    printf '%s\n' "$key" >>"$seen"
-  done < <(sort -t$'\x1f' -k1,1n "$raw")
+  done <"$work/sorted"
 
   if [ "$new" -eq 0 ]; then
-    note "nothing new to publish for $DATE"
-  elif [ "$dry" -eq 0 ] && [ "$do_push" -eq 1 ]; then
+    note "nothing new to publish for $DATE ($total source commit(s), all published)"
+    return 0
+  fi
+
+  # Bulk guard: backfilling years of history is easy to trigger by accident.
+  if [ "$dry" -eq 0 ] && [ "$yes" -eq 0 ] && [ "$new" -gt "${WORKLOG_BULK_LIMIT:-25}" ]; then
+    die "$new commits to create — above the ${WORKLOG_BULK_LIMIT:-25} bulk limit. Rerun with --dry-run to preview, then --yes to confirm."
+  fi
+
+  while IFS=$'\x1f' read -r ts repo2 sha; do
+    key="$(source_key "$repo2" "$sha")"
+    cdate="$(date -r "$ts" +%Y-%m-%d 2>/dev/null || date -d "@$ts" +%Y-%m-%d)"
+    hhmm="$(date -r "$ts" +%H:%M 2>/dev/null || date -d "@$ts" +%H:%M)"
+    when="$cdate $hhmm:00"
+    month_file="$WORKLOG_REPO_DIR/worklog/${cdate:0:7}.md"
+
+    if [ "$dry" -eq 1 ]; then
+      printf 'would commit: %s: commit (%s)  [Source: %s]\n' "$cdate" "$hhmm" "$key"
+      continue
+    fi
+
+    ensure_file "$month_file" "Worklog — $(month_name "$cdate")"
+    if grep -Fxq -- "## $cdate" "$month_file"; then
+      printf -- '- commit (%s)\n' "$hhmm" >>"$month_file"
+    else
+      printf '\n## %s\n\n- commit (%s)\n' "$cdate" "$hhmm" >>"$month_file"
+    fi
+
+    git_wl add "worklog/${cdate:0:7}.md"
+    GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" \
+      git_wl commit -q -m "$cdate: commit ($hhmm)" -m "Source: $key"
+    note "committed: $cdate: commit ($hhmm)"
+  done <"$pending"
+
+  if [ "$dry" -eq 0 ] && [ "$do_push" -eq 1 ]; then
     push
   fi
   return 0
