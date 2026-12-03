@@ -34,6 +34,14 @@ WORKLOG_REPO_DIR="${WORKLOG_REPO_DIR:-$HOME/Untitled/kennysliding/worklog}"
 WORKLOG_NAME="${WORKLOG_NAME:-Kenny Chiu}"
 WORKLOG_EMAIL="${WORKLOG_EMAIL:-45654846+kennysliding@users.noreply.github.com}"
 
+# Where harvest looks for source commits, and whose commits count.
+WORKLOG_ROOT="${WORKLOG_ROOT:-$HOME/Code}"
+# Defaults to the identity you commit with at work (this machine's global
+# user.email), so no work address is hardcoded in this public repo.
+WORKLOG_SOURCE_EMAIL="${WORKLOG_SOURCE_EMAIL:-$(git config --get user.email 2>/dev/null || true)}"
+# repo+sha publishes the repo name; "sha" keeps only the hash.
+WORKLOG_SOURCE_FORMAT="${WORKLOG_SOURCE_FORMAT:-repo+sha}"
+
 WORKLOG_BRANCH="${WORKLOG_BRANCH:-main}"
 WORKLOG_EDITOR="${VISUAL:-${EDITOR:-vi}}"
 
@@ -54,6 +62,7 @@ worklog — append a dated entry to a public worklog repo and push it.
   worklog add --title "…" "bullet"     non-interactive entry
   worklog add --date YYYY-MM-DD "…"    backfill a missed day
   worklog add --no-push "…"            commit locally, push later
+  worklog harvest [--date YYYY-MM-DD]  one commit per work commit, counts only
   worklog push                         push any locally committed entries
   worklog init                         create the public repo and scaffold it
   worklog status                       show repo state and unpushed commits
@@ -241,6 +250,123 @@ cmd_add() {
   return 0
 }
 
+# Source keys already published, read back from the Source: trailers.
+published_keys() {
+  git -C "$WORKLOG_REPO_DIR" log --all --format='%B' 2>/dev/null |
+    sed -n 's/^Source: //p' | sort -u
+}
+
+source_key() {
+  case "$WORKLOG_SOURCE_FORMAT" in
+    sha) printf '%s' "$2" ;;
+    *) printf '%s@%s' "$1" "$2" ;;
+  esac
+}
+
+# Keys already published, in any supported format, so switching
+# WORKLOG_SOURCE_FORMAT does not re-publish everything.
+already_published() {
+  local repo="$1" sha="$2" seen="$3"
+  { printf '%s@%s\n' "$repo" "$sha"; printf '%s\n' "$sha"; } |
+    grep -Fxf "$seen" - >/dev/null 2>&1
+}
+
+# One worklog commit per source commit: counts only, no descriptions.
+cmd_harvest() {
+  local explicit_date="" dry=0 do_push=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --date) explicit_date="${2:?--date needs a value}"; shift 2 ;;
+      --root) WORKLOG_ROOT="${2:?--root needs a value}"; shift 2 ;;
+      --email) WORKLOG_SOURCE_EMAIL="${2:?--email needs a value}"; shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      --no-push) do_push=0; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown option: $1" ;;
+      *) die "harvest takes no positional arguments (got: $1)" ;;
+    esac
+  done
+
+  DATE="${explicit_date:-$(date +%Y-%m-%d)}"
+  [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "bad date: $DATE (want YYYY-MM-DD)"
+  [ -n "$WORKLOG_SOURCE_EMAIL" ] ||
+    die "no source email — set WORKLOG_SOURCE_EMAIL or configure git user.email"
+  [ -d "$WORKLOG_ROOT" ] || die "no source root: $WORKLOG_ROOT"
+  require_repo
+
+  local raw
+  raw="$(mktemp -t worklog-harvest.XXXXXX)"
+  # shellcheck disable=SC2064
+  trap "rm -f '$raw'" RETURN
+
+  local dir repo counts=0
+  for dir in "$WORKLOG_ROOT"/*/; do
+    [ -d "$dir/.git" ] || continue
+    repo="$(basename "$dir")"
+    git -C "$dir" log --all --no-merges       --author="$WORKLOG_SOURCE_EMAIL"       --since="$DATE 00:00:00" --until="$DATE 23:59:59"       --format="%ct%x1f%H%x1f%s" 2>/dev/null |
+      while IFS=$'\x1f' read -r ts sha subj; do
+        # Copilot checkpoint commits are not work.
+        case "$subj" in "Agent host session "*) continue ;; esac
+        printf '%s\x1f%s\x1f%s\x1f%s\n' "$ts" "$repo" "$sha" "$subj"
+      done >>"$raw"
+  done
+
+  counts="$(wc -l <"$raw" | tr -d ' ')"
+  if [ "$counts" = "0" ]; then
+    note "no commits by $WORKLOG_SOURCE_EMAIL on $DATE"
+    return 0
+  fi
+
+  local seen key n=0 new=0
+  seen="$(mktemp -t worklog-seen.XXXXXX)"
+  # shellcheck disable=SC2064
+  trap "rm -f '$raw' '$seen'" RETURN
+  published_keys >"$seen"
+
+  local month_file="$WORKLOG_REPO_DIR/worklog/${DATE:0:7}.md"
+
+  while IFS=$'\x1f' read -r ts repo sha subj; do
+    [ -n "$sha" ] || continue
+    n=$((n + 1))
+    key="$(source_key "$repo" "$sha")"
+    if already_published "$repo" "$sha" "$seen"; then
+      note "skip (already published): $key"
+      continue
+    fi
+    new=$((new + 1))
+    local hhmm when
+    hhmm="$(date -r "$ts" +%H:%M 2>/dev/null || date -d "@$ts" +%H:%M)"
+    when="$DATE $hhmm:00"
+
+    if [ "$dry" -eq 1 ]; then
+      printf 'would commit: %s: commit %s (%s)  [Source: %s]\n' \
+        "$DATE" "$n" "$hhmm" "$key"
+      continue
+    fi
+
+    ensure_file "$month_file" "Worklog — $(month_name "$DATE")"
+    if grep -Fxq -- "## $DATE" "$month_file"; then
+      printf -- '- commit %s (%s)\n' "$n" "$hhmm" >>"$month_file"
+    else
+      printf '\n## %s\n\n- commit %s (%s)\n' \
+        "$DATE" "$n" "$hhmm" >>"$month_file"
+    fi
+
+    git_wl add "worklog/${DATE:0:7}.md"
+    GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" \
+      git_wl commit -q -m "$DATE: commit $n ($hhmm)" -m "Source: $key"
+    note "committed: $DATE: commit $n ($hhmm)"
+    printf '%s\n' "$key" >>"$seen"
+  done < <(sort -t$'\x1f' -k1,1n "$raw")
+
+  if [ "$new" -eq 0 ]; then
+    note "nothing new to publish for $DATE"
+  elif [ "$dry" -eq 0 ] && [ "$do_push" -eq 1 ]; then
+    push
+  fi
+  return 0
+}
+
 cmd_init() {
   [ -d "$WORKLOG_REPO_DIR/.git" ] && die "already a git repo: $WORKLOG_REPO_DIR"
   command -v gh >/dev/null || die "gh is required for init"
@@ -297,6 +423,7 @@ cmd="${1:-add}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
   add) cmd_add "$@" ;;
+  harvest|h) cmd_harvest "$@" ;;
   init) cmd_init ;;
   push) push ;;
   status) cmd_status ;;
