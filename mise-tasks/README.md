@@ -4,7 +4,7 @@ The `worklog` command, published here so it can be consumed by mise over git:
 
 ```toml
 [task_config]
-includes = ["git::https://github.com/kennychiu-plb/worklog.git//mise-tasks?ref=main"]
+includes = ["git::https://github.com/kennysliding/worklog.git//mise-tasks?ref=main"]
 ```
 
 That registers a single task, `worklog` (alias `wl`), backed by the executable
@@ -26,11 +26,11 @@ is not required.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `WORKLOG_OWNER` | `kennychiu-plb` | Account that owns the repo |
+| `WORKLOG_OWNER` | `kennysliding` | Account that owns the repo |
 | `WORKLOG_REPO_NAME` | `worklog` | Repo name |
 | `WORKLOG_REPO_DIR` | `~/Untitled/kennysliding/worklog` | Local clone entries are written to |
-| `WORKLOG_SSH_KEY` | `~/.ssh/kennychiu-plb` | Key that authenticates as the owner |
-| `WORKLOG_GH_CONFIG_DIR` | `~/.config/gh-premialab` | Used only by `init` |
+| `WORKLOG_SSH_KEY` | `~/.ssh/kennysliding` | Key that authenticates as the owner |
+| `WORKLOG_GH_CONFIG_DIR` | `~/.config/gh-kennysliding` | Used only by `init` |
 | `WORKLOG_NAME` / `WORKLOG_EMAIL` | account noreply address | Commit identity |
 | `WORKLOG_SIGN` | `0` | `1` signs commits with the account key |
 
@@ -47,7 +47,7 @@ would commit into the cache instead of your working copy.
 - **Never inherits `GH_CONFIG_DIR`.** `init` sets it explicitly, so the repo lands
   under `WORKLOG_OWNER` even when the calling workspace pins a different account.
 - **Never inherits the global git identity.** Commits use `-c user.email=<noreply>`,
-  so no work address leaks into a public repo.
+  so no personal address leaks into commits unnecessarily.
 - **`assert_remote` before every push** — refuses if `origin` is not
   `github.com/$WORKLOG_OWNER/$WORKLOG_REPO_NAME`.
 - **Signing is off by default**, because this machine sets `commit.gpgsign=true`
